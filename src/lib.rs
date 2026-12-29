@@ -97,7 +97,8 @@ impl Expected for Kty {
 #[repr(i8)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize_repr, Deserialize_repr)]
 enum Alg {
-    Es256 = -7, // ECDSA with SHA-256
+    Es256 = -7,  // ECDSA with SHA-256
+    Es384 = -35, // ECDSA on P384 curve with SHA384
     EdDsa = -8,
     Totp = -9, // Unassigned, we use it for TOTP
 
@@ -126,7 +127,7 @@ impl Expected for Alg {
 enum Crv {
     None = 0,
     P256 = 1,
-    // P384 = 2,
+    P384 = 2,
     // P512 = 3,
     X25519 = 4,
     // X448 = 5,
@@ -145,6 +146,7 @@ impl Expected for Crv {
 #[serde(untagged)]
 pub enum PublicKey {
     P256Key(P256PublicKey),
+    P384Key(P384PublicKey),
     EcdhEsHkdf256Key(EcdhEsHkdf256PublicKey),
     Ed25519Key(Ed25519PublicKey),
     TotpKey(TotpPublicKey),
@@ -153,6 +155,12 @@ pub enum PublicKey {
 impl From<P256PublicKey> for PublicKey {
     fn from(key: P256PublicKey) -> Self {
         PublicKey::P256Key(key)
+    }
+}
+
+impl From<P384PublicKey> for PublicKey {
+    fn from(key: P384PublicKey) -> Self {
+        PublicKey::P384Key(key)
     }
 }
 
@@ -185,21 +193,36 @@ impl TryFrom<RawPublicKey> for PublicKey {
                 crv: Some(Crv::P256),
                 x: Some(x),
                 y: Some(y),
-            } => Ok(PublicKey::P256Key(P256PublicKey { x, y })),
+            } => Ok(PublicKey::P256Key(P256PublicKey {
+                x: narrow_coordinate::<Self::Error>(x)?,
+                y: narrow_coordinate::<Self::Error>(y)?,
+            })),
+            RawPublicKey {
+                kty: Some(Kty::Ec2),
+                alg: Some(Alg::Es384),
+                crv: Some(Crv::P384),
+                x: Some(x),
+                y: Some(y),
+            } => Ok(PublicKey::P384Key(P384PublicKey { x, y })),
             RawPublicKey {
                 kty: Some(Kty::Ec2),
                 alg: Some(Alg::EcdhEsHkdf256),
                 crv: Some(Crv::P256),
                 x: Some(x),
                 y: Some(y),
-            } => Ok(PublicKey::EcdhEsHkdf256Key(EcdhEsHkdf256PublicKey { x, y })),
+            } => Ok(PublicKey::EcdhEsHkdf256Key(EcdhEsHkdf256PublicKey {
+                x: narrow_coordinate::<Self::Error>(x)?,
+                y: narrow_coordinate::<Self::Error>(y)?,
+            })),
             RawPublicKey {
                 kty: Some(Kty::Okp),
                 alg: Some(Alg::EdDsa),
                 crv: Some(Crv::Ed25519),
                 x: Some(x),
                 y: None,
-            } => Ok(PublicKey::Ed25519Key(Ed25519PublicKey { x })),
+            } => Ok(PublicKey::Ed25519Key(Ed25519PublicKey {
+                x: narrow_coordinate::<Self::Error>(x)?,
+            })),
             RawPublicKey {
                 kty: Some(Kty::Symmetric),
                 alg: Some(Alg::Totp),
@@ -217,8 +240,16 @@ struct RawPublicKey {
     kty: Option<Kty>,
     alg: Option<Alg>,
     crv: Option<Crv>,
-    x: Option<Bytes<32>>,
-    y: Option<Bytes<32>>,
+    x: Option<Bytes<48>>,
+    y: Option<Bytes<48>>,
+}
+
+fn widen_coordinate(value: Bytes<32>) -> Bytes<48> {
+    Bytes::<48>::try_from(value.as_slice()).unwrap()
+}
+
+fn narrow_coordinate<E: serde::de::Error>(value: Bytes<48>) -> Result<Bytes<32>, E> {
+    Bytes::<32>::try_from(value.as_slice()).map_err(|_| E::custom("invalid coordinate length"))
 }
 
 impl<'de> Deserialize<'de> for RawPublicKey {
@@ -372,6 +403,31 @@ impl From<P256PublicKey> for RawPublicKey {
             kty: Some(P256PublicKey::KTY),
             alg: Some(P256PublicKey::ALG),
             crv: Some(P256PublicKey::CRV),
+            x: Some(widen_coordinate(key.x)),
+            y: Some(widen_coordinate(key.y)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(into = "RawPublicKey")]
+pub struct P384PublicKey {
+    pub x: Bytes<48>,
+    pub y: Bytes<48>,
+}
+
+impl PublicKeyConstants for P384PublicKey {
+    const KTY: Kty = Kty::Ec2;
+    const ALG: Alg = Alg::Es384;
+    const CRV: Crv = Crv::P384;
+}
+
+impl From<P384PublicKey> for RawPublicKey {
+    fn from(key: P384PublicKey) -> Self {
+        Self {
+            kty: Some(P384PublicKey::KTY),
+            alg: Some(P384PublicKey::ALG),
+            crv: Some(P384PublicKey::CRV),
             x: Some(key.x),
             y: Some(key.y),
         }
@@ -397,8 +453,8 @@ impl From<EcdhEsHkdf256PublicKey> for RawPublicKey {
             kty: Some(EcdhEsHkdf256PublicKey::KTY),
             alg: Some(EcdhEsHkdf256PublicKey::ALG),
             crv: Some(EcdhEsHkdf256PublicKey::CRV),
-            x: Some(key.x),
-            y: Some(key.y),
+            x: Some(widen_coordinate(key.x)),
+            y: Some(widen_coordinate(key.y)),
         }
     }
 }
@@ -421,7 +477,7 @@ impl From<Ed25519PublicKey> for RawPublicKey {
             kty: Some(Ed25519PublicKey::KTY),
             alg: Some(Ed25519PublicKey::ALG),
             crv: Some(Ed25519PublicKey::CRV),
-            x: Some(key.x),
+            x: Some(widen_coordinate(key.x)),
             y: None,
         }
     }
@@ -492,6 +548,35 @@ impl<'de> serde::Deserialize<'de> for P256PublicKey {
         check_key_constants::<P256PublicKey, D::Error>(kty, alg, crv)?;
         let x = x.ok_or_else(|| D::Error::missing_field("x"))?;
         let y = y.ok_or_else(|| D::Error::missing_field("y"))?;
+        Ok(Self {
+            x: narrow_coordinate::<D::Error>(x)?,
+            y: narrow_coordinate::<D::Error>(y)?,
+        })
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for P384PublicKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let RawPublicKey {
+            kty,
+            alg,
+            crv,
+            x,
+            y,
+        } = RawPublicKey::deserialize(deserializer)?;
+
+        check_key_constants::<P384PublicKey, D::Error>(kty, alg, crv)?;
+
+        let x = x.ok_or_else(|| D::Error::missing_field("x"))?;
+        let y = y.ok_or_else(|| D::Error::missing_field("y"))?;
+
+        if x.len() != 48 || y.len() != 48 {
+            return Err(D::Error::custom("invalid P384 coordinate length"));
+        }
+
         Ok(Self { x, y })
     }
 }
@@ -511,7 +596,10 @@ impl<'de> serde::Deserialize<'de> for EcdhEsHkdf256PublicKey {
         check_key_constants::<EcdhEsHkdf256PublicKey, D::Error>(kty, alg, crv)?;
         let x = x.ok_or_else(|| D::Error::missing_field("x"))?;
         let y = y.ok_or_else(|| D::Error::missing_field("y"))?;
-        Ok(Self { x, y })
+        Ok(Self {
+            x: narrow_coordinate::<D::Error>(x)?,
+            y: narrow_coordinate::<D::Error>(y)?,
+        })
     }
 }
 
@@ -525,6 +613,8 @@ impl<'de> serde::Deserialize<'de> for Ed25519PublicKey {
         } = RawPublicKey::deserialize(deserializer)?;
         check_key_constants::<Ed25519PublicKey, D::Error>(kty, alg, crv)?;
         let x = x.ok_or_else(|| D::Error::missing_field("x"))?;
-        Ok(Self { x })
+        Ok(Self {
+            x: narrow_coordinate::<D::Error>(x)?,
+        })
     }
 }

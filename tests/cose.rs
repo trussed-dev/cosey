@@ -2,7 +2,7 @@ use core::fmt::Debug;
 
 use cbor_smol::{cbor_deserialize, cbor_serialize_to};
 use ciborium::Value;
-use cosey::{EcdhEsHkdf256PublicKey, Ed25519PublicKey, P256PublicKey, PublicKey};
+use cosey::{EcdhEsHkdf256PublicKey, Ed25519PublicKey, P256PublicKey, P384PublicKey, PublicKey};
 use heapless_bytes::Bytes;
 use itertools::Itertools as _;
 use quickcheck::{Arbitrary, Gen};
@@ -161,6 +161,25 @@ fn de_p256() {
     let data = "a5010203262001215820ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff225820ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
     test_de(data, key.clone());
     test_de(data, PublicKey::P256Key(key));
+}
+
+#[test]
+fn de_p384() {
+    let x = Bytes::try_from([0xff; 48].as_slice()).unwrap();
+    let y = Bytes::try_from([0xff; 48].as_slice()).unwrap();
+    let key = P384PublicKey { x, y };
+
+    let data = "a501020338222002215830ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff225830ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    test_de(&data, key.clone());
+    test_de(&data, PublicKey::P384Key(key.clone()));
+
+    let serialized: Bytes<128> = cbor_serialize_bytes(&key).unwrap();
+
+    assert_eq!(
+        serialized.as_slice(),
+        hex::decode(&data).unwrap().as_slice()
+    );
+    assert_eq!(serialized.len(), 110);
 }
 
 #[test]
